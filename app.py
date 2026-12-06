@@ -11,6 +11,11 @@ import requests
 from io import BytesIO
 
 # =========================================================
+# 🏷️ VERSIONE WEBAPP (Incrementa ad ogni modifica: 1.2 -> 1.3 ... -> 1.9 -> 2.0)
+# =========================================================
+VERSIONE_APP = "1.2"
+
+# =========================================================
 # 🔗 CONFIGURAZIONE CLOUD: LINK GOOGLE FOGLI GIÀ INSERITO
 # =========================================================
 URL_PARTE_1 = "https://docs.google.com/spreadsheets/d/"
@@ -398,23 +403,53 @@ def formatta_numero(val):
     if isinstance(val, (int, float)) and not pd.isna(val): return f"{math.ceil(val * 100) / 100:.2f}"
     return val
 
-def calcola_forma(team, df_part):
-    if df_part is None or df_part.empty: return "N/D"
+def calcola_forma_html(team, df_part):
+    """Restituisce badge HTML V/P/S con risultato e avversario per le ultime 5 partite."""
+    if df_part is None or df_part.empty:
+        return "<span style='color:#8b949e;'>N/D</span>"
     df_team = df_part[(df_part['Squadra Casa'] == team) | (df_part['Squadra Trasferta'] == team)].copy()
-    if df_team.empty: return "Nessun dato recente"
+    if df_team.empty:
+        return "<span style='color:#8b949e;'>Nessun dato recente</span>"
     if 'Data' in df_team.columns:
         df_team['Data'] = pd.to_datetime(df_team['Data'], errors='coerce')
         df_team = df_team.sort_values(by='Data')
     ultime_5 = df_team.tail(5)
-    forma = []
+    badges = []
     for _, row in ultime_5.iterrows():
-        gf = row.get('Gol Casa') if row.get('Squadra Casa') == team else row.get('Gol Trasferta')
-        gs = row.get('Gol Trasferta') if row.get('Squadra Casa') == team else row.get('Gol Casa')
-        if pd.isna(gf) or pd.isna(gs): continue
-        if gf > gs: forma.append("🟢")
-        elif gf == gs: forma.append("⚪")
-        else: forma.append("🔴")
-    return " ".join(forma) if forma else "N/D"
+        is_casa = (row.get('Squadra Casa') == team)
+        gf_raw = row.get('Gol Casa') if is_casa else row.get('Gol Trasferta')
+        gs_raw = row.get('Gol Trasferta') if is_casa else row.get('Gol Casa')
+        avv = str(row.get('Squadra Trasferta', '') if is_casa else row.get('Squadra Casa', '')).strip()
+        if pd.isna(gf_raw) or pd.isna(gs_raw):
+            continue
+        try:
+            gf = int(float(gf_raw))
+            gs = int(float(gs_raw))
+        except Exception:
+            continue
+
+        if gf > gs:
+            lettera, col, bg, bdr = "V", "#00e676", "rgba(0, 230, 118, 0.14)", "rgba(0, 230, 118, 0.45)"
+        elif gf == gs:
+            lettera, col, bg, bdr = "P", "#ffb703", "rgba(255, 183, 3, 0.14)", "rgba(255, 183, 3, 0.45)"
+        else:
+            lettera, col, bg, bdr = "S", "#ff4b4b", "rgba(255, 75, 75, 0.14)", "rgba(255, 75, 75, 0.45)"
+
+        casa_str = str(row.get('Squadra Casa', '')).strip()
+        trasf_str = str(row.get('Squadra Trasferta', '')).strip()
+        g_c = int(float(row.get('Gol Casa', 0)))
+        g_t = int(float(row.get('Gol Trasferta', 0)))
+        tooltip = f"{casa_str} {g_c}-{g_t} {trasf_str}"
+        ruolo_tag = "C" if is_casa else "T"
+
+        badges.append(
+            f"<span title='{tooltip}' style='display:inline-flex; align-items:center; gap:5px; background:{bg}; border:1px solid {bdr}; padding:3px 9px; border-radius:7px; font-size:0.84em; margin-right:6px; margin-bottom:4px;'>"
+            f"<b style='color:{col}; font-family:JetBrains Mono, monospace; font-size:1.05em;'>{lettera}</b>"
+            f"<span style='color:#ffffff; font-family:JetBrains Mono, monospace; font-weight:700;'>{gf}-{gs}</span>"
+            f"<span style='color:#9ca3af; font-size:0.86em;'>vs {avv} ({ruolo_tag})</span>"
+            f"</span>"
+        )
+    return "".join(badges) if badges else "<span style='color:#8b949e;'>N/D</span>"
 
 def calcola_mercati_betting(team, df_part, modalita="globale", ruolo="casa"):
     if df_part is None or df_part.empty: return 0, 0, 0
@@ -864,7 +899,13 @@ else:
             with col_titolo:
                 st.markdown(f"<h1>{flag_header} Statistiche {campionato_scelto}</h1>", unsafe_allow_html=True)
             with col_data:
-                st.markdown(f"<p style='text-align: right; color: #8b949e; font-size: 0.85em; margin-top: 1.5em;'>⏱️ Fonte Dati:<br><b style='color:#00e676;'>{data_aggiornamento}</b></p>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<p style='text-align: right; color: #8b949e; font-size: 0.85em; margin-top: 1.3em; line-height: 1.5;'>"
+                    f"⏱️ Fonte Dati:<br><b style='color:#00e676;'>{data_aggiornamento}</b><br>"
+                    f"<span style='color:#9ca3af; font-family: JetBrains Mono, monospace; font-size: 0.92em;'>Ver. {VERSIONE_APP}</span>"
+                    f"</p>",
+                    unsafe_allow_html=True
+                )
         
         st.markdown(f"<p style='color:#8b949e;'>Stagione sportiva {stagione_scelta}</p>", unsafe_allow_html=True)
         st.divider()
@@ -877,8 +918,83 @@ else:
 
             has_parate_col = ('Parate Casa' in df_selezionato.columns) and ('Parate Trasferta' in df_selezionato.columns)
             has_xgot_col = ('xGOT Casa' in df_selezionato.columns) and ('xGOT Trasferta' in df_selezionato.columns)
-            
-            tab_radar, tab_pronostici_ia, tab_scanner = st.tabs(["🕸️ Radar e Tiro alla Fune", "🧠 Pronostici IA & Gol", "📊 Scanner Mercati"])
+
+            # =========================================================================
+            # PRE-CALCOLO CENTRALIZZATO CONDIVISO TRA LE SCHEDE MULTIGOL E STATISTICHE
+            # =========================================================================
+            mod_testo = "Dati Reali (Casa vs Trasferta)" if simula_reale else "Media Stagionale Globale"
+            xg_stag_1 = (dati_sq1.get('xG Casa', 0) + dati_sq1.get('xG Trasferta', 0)) / 2.0
+            xg_stag_2 = (dati_sq2.get('xG Casa', 0) + dati_sq2.get('xG Trasferta', 0)) / 2.0
+
+            if simula_reale:
+                xg_att_1 = dati_sq1.get('xG Casa', 1.0)
+                xg_att_2 = dati_sq2.get('xG Trasferta', 1.0)
+                xga_def_1 = dati_sq1.get('xGA Casa', 1.0)
+                xga_def_2 = dati_sq2.get('xGA Trasferta', 1.0)
+                xgot_1 = float(dati_sq1.get('xGOT Casa', 0.0)) if has_xgot_col else 0.0
+                xgot_2 = float(dati_sq2.get('xGOT Trasferta', 0.0)) if has_xgot_col else 0.0
+                par_real_1 = float(dati_sq1.get('Parate Casa', 0.0)) if has_parate_col else 0.0
+                par_real_2 = float(dati_sq2.get('Parate Trasferta', 0.0)) if has_parate_col else 0.0
+                tp_1 = dati_sq1.get('Tiri in porta Casa', 4.0)
+                tp_2 = dati_sq2.get('Tiri in porta Trasferta', 3.5)
+                tt_1 = dati_sq1.get('Tiri totali Casa', 12.0)
+                tt_2 = dati_sq2.get('Tiri totali Trasferta', 10.0)
+                cor_1 = dati_sq1.get('Corner Casa', 5.0)
+                cor_2 = dati_sq2.get('Corner Trasferta', 4.0)
+                fal_1 = dati_sq1.get('Falli Commessi Casa', 12.0)
+                fal_2 = dati_sq2.get('Falli Commessi Trasferta', 12.0)
+                media_tp_1 = df_selezionato['Tiri in porta Casa'].mean() if 'Tiri in porta Casa' in df_selezionato.columns else 4.2
+                media_tp_2 = df_selezionato['Tiri in porta Trasferta'].mean() if 'Tiri in porta Trasferta' in df_selezionato.columns else 3.6
+                media_xga_1 = df_selezionato['xGA Casa'].mean() if 'xGA Casa' in df_selezionato.columns else 1.25
+                media_xga_2 = df_selezionato['xGA Trasferta'].mean() if 'xGA Trasferta' in df_selezionato.columns else 1.25
+                p_c_nz = df_selezionato['Parate Casa'][df_selezionato['Parate Casa'] > 0] if has_parate_col else pd.Series(dtype=float)
+                p_t_nz = df_selezionato['Parate Trasferta'][df_selezionato['Parate Trasferta'] > 0] if has_parate_col else pd.Series(dtype=float)
+                media_par_1 = float(p_c_nz.mean()) if not p_c_nz.empty else 3.0
+                media_par_2 = float(p_t_nz.mean()) if not p_t_nz.empty else 3.0
+            else:
+                xg_att_1 = xg_stag_1
+                xg_att_2 = xg_stag_2
+                xga_def_1 = (dati_sq1.get('xGA Casa',0)+dati_sq1.get('xGA Trasferta',0))/2.0
+                xga_def_2 = (dati_sq2.get('xGA Casa',0)+dati_sq2.get('xGA Trasferta',0))/2.0
+                xgot_1 = (float(dati_sq1.get('xGOT Casa',0)) + float(dati_sq1.get('xGOT Trasferta',0)))/2.0 if has_xgot_col else 0.0
+                xgot_2 = (float(dati_sq2.get('xGOT Casa',0)) + float(dati_sq2.get('xGOT Trasferta',0)))/2.0 if has_xgot_col else 0.0
+                par_real_1 = (float(dati_sq1.get('Parate Casa',0)) + float(dati_sq1.get('Parate Trasferta',0)))/2.0 if has_parate_col else 0.0
+                par_real_2 = (float(dati_sq2.get('Parate Casa',0)) + float(dati_sq2.get('Parate Trasferta',0)))/2.0 if has_parate_col else 0.0
+                tp_1 = (dati_sq1.get('Tiri in porta Casa', 0) + dati_sq1.get('Tiri in porta Trasferta', 0)) / 2.0
+                tp_2 = (dati_sq2.get('Tiri in porta Casa', 0) + dati_sq2.get('Tiri in porta Trasferta', 0)) / 2.0
+                tt_1 = (dati_sq1.get('Tiri totali Casa', 0) + dati_sq1.get('Tiri totali Trasferta', 0)) / 2.0
+                tt_2 = (dati_sq2.get('Tiri totali Casa', 0) + dati_sq2.get('Tiri totali Trasferta', 0)) / 2.0
+                cor_1 = (dati_sq1.get('Corner Casa', 0) + dati_sq1.get('Corner Trasferta', 0)) / 2.0
+                cor_2 = (dati_sq2.get('Corner Casa', 0) + dati_sq2.get('Corner Trasferta', 0)) / 2.0
+                fal_1 = (dati_sq1.get('Falli Commessi Casa', 0) + dati_sq1.get('Falli Commessi Trasferta', 0)) / 2.0
+                fal_2 = (dati_sq2.get('Falli Commessi Casa', 0) + dati_sq2.get('Falli Commessi Trasferta', 0)) / 2.0
+                media_tp_1 = 4.0
+                media_tp_2 = 4.0
+                media_xga_1 = 1.25
+                media_xga_2 = 1.25
+                media_par_1 = 3.0
+                media_par_2 = 3.0
+
+            dna_1 = analizza_dna_squadra(squadra_1, df_partite, xg_att_1, tt_1, xg_stag_1, xgot_1)
+            dna_2 = analizza_dna_squadra(squadra_2, df_partite, xg_att_2, tt_2, xg_stag_2, xgot_2)
+
+            l1, l2, p_1, p_x, p_2, risultati_esatti = calcola_poisson_match(
+                xg_att_1, xg_att_2, xga_def_1, xga_def_2,
+                tp_1, tp_2, media_tp_1, media_tp_2,
+                dna_1, dna_2, coppe_casa, coppe_ospite,
+                xgot_1, xgot_2, media_xga_1, media_xga_2,
+                par_real_1, par_real_2, media_par_1, media_par_2
+            )
+            xg_totali_match = l1 + l2
+            mult_gs_1, label_gs_1 = calcola_game_state(p_1, p_2)
+            mult_gs_2, label_gs_2 = calcola_game_state(p_2, p_1)
+
+            tab_radar, tab_multigol, tab_statistiche, tab_scanner = st.tabs([
+                "🕸️ Radar e Tiro alla Fune",
+                "⚽ Multigol",
+                "📈 Statistiche",
+                "📊 Scanner Mercati"
+            ])
             
             with tab_radar:
                 categorie_radar = ['xG Fatti', 'Tiri Totali', 'Tiri in Porta', 'Corner', 'Gol Subiti (xGA)']
@@ -977,77 +1093,12 @@ else:
                 html_content += "</div>"
                 st.components.v1.html(html_content, height=480, scrolling=True)
 
-            with tab_pronostici_ia:
-                mod_testo = "Dati Reali (Casa vs Trasferta)" if simula_reale else "Media Stagionale Globale"
+            # =========================================================================
+            # ⚽ SCHEDA MULTIGOL (Centrale Pronostici IA + DNA Tattico & Correttori)
+            # =========================================================================
+            with tab_multigol:
                 st.markdown("### 🧠 Centrale Pronostici IA: 1X2, Multigol & Bussola Tattica")
                 st.markdown(f"<p style='color:#9ca3af; font-size:0.9em;'>Motore calibrato con <b>Poisson Dixon-Coles + xGOT + Parate Reali + Forma 5G + Game State + Cinismo + Coppe</b> (Modalità: <b>{mod_testo}</b>).</p>", unsafe_allow_html=True)
-
-                xg_stag_1 = (dati_sq1.get('xG Casa', 0) + dati_sq1.get('xG Trasferta', 0)) / 2.0
-                xg_stag_2 = (dati_sq2.get('xG Casa', 0) + dati_sq2.get('xG Trasferta', 0)) / 2.0
-
-                if simula_reale:
-                    xg_att_1 = dati_sq1.get('xG Casa', 1.0)
-                    xg_att_2 = dati_sq2.get('xG Trasferta', 1.0)
-                    xga_def_1 = dati_sq1.get('xGA Casa', 1.0)
-                    xga_def_2 = dati_sq2.get('xGA Trasferta', 1.0)
-                    xgot_1 = float(dati_sq1.get('xGOT Casa', 0.0)) if has_xgot_col else 0.0
-                    xgot_2 = float(dati_sq2.get('xGOT Trasferta', 0.0)) if has_xgot_col else 0.0
-                    par_real_1 = float(dati_sq1.get('Parate Casa', 0.0)) if has_parate_col else 0.0
-                    par_real_2 = float(dati_sq2.get('Parate Trasferta', 0.0)) if has_parate_col else 0.0
-                    tp_1 = dati_sq1.get('Tiri in porta Casa', 4.0)
-                    tp_2 = dati_sq2.get('Tiri in porta Trasferta', 3.5)
-                    tt_1 = dati_sq1.get('Tiri totali Casa', 12.0)
-                    tt_2 = dati_sq2.get('Tiri totali Trasferta', 10.0)
-                    cor_1 = dati_sq1.get('Corner Casa', 5.0)
-                    cor_2 = dati_sq2.get('Corner Trasferta', 4.0)
-                    fal_1 = dati_sq1.get('Falli Commessi Casa', 12.0)
-                    fal_2 = dati_sq2.get('Falli Commessi Trasferta', 12.0)
-                    media_tp_1 = df_selezionato['Tiri in porta Casa'].mean() if 'Tiri in porta Casa' in df_selezionato.columns else 4.2
-                    media_tp_2 = df_selezionato['Tiri in porta Trasferta'].mean() if 'Tiri in porta Trasferta' in df_selezionato.columns else 3.6
-                    media_xga_1 = df_selezionato['xGA Casa'].mean() if 'xGA Casa' in df_selezionato.columns else 1.25
-                    media_xga_2 = df_selezionato['xGA Trasferta'].mean() if 'xGA Trasferta' in df_selezionato.columns else 1.25
-                    p_c_nz = df_selezionato['Parate Casa'][df_selezionato['Parate Casa'] > 0] if has_parate_col else pd.Series(dtype=float)
-                    p_t_nz = df_selezionato['Parate Trasferta'][df_selezionato['Parate Trasferta'] > 0] if has_parate_col else pd.Series(dtype=float)
-                    media_par_1 = float(p_c_nz.mean()) if not p_c_nz.empty else 3.0
-                    media_par_2 = float(p_t_nz.mean()) if not p_t_nz.empty else 3.0
-                else:
-                    xg_att_1 = xg_stag_1
-                    xg_att_2 = xg_stag_2
-                    xga_def_1 = (dati_sq1.get('xGA Casa',0)+dati_sq1.get('xGA Trasferta',0))/2.0
-                    xga_def_2 = (dati_sq2.get('xGA Casa',0)+dati_sq2.get('xGA Trasferta',0))/2.0
-                    xgot_1 = (float(dati_sq1.get('xGOT Casa',0)) + float(dati_sq1.get('xGOT Trasferta',0)))/2.0 if has_xgot_col else 0.0
-                    xgot_2 = (float(dati_sq2.get('xGOT Casa',0)) + float(dati_sq2.get('xGOT Trasferta',0)))/2.0 if has_xgot_col else 0.0
-                    par_real_1 = (float(dati_sq1.get('Parate Casa',0)) + float(dati_sq1.get('Parate Trasferta',0)))/2.0 if has_parate_col else 0.0
-                    par_real_2 = (float(dati_sq2.get('Parate Casa',0)) + float(dati_sq2.get('Parate Trasferta',0)))/2.0 if has_parate_col else 0.0
-                    tp_1 = (dati_sq1.get('Tiri in porta Casa', 0) + dati_sq1.get('Tiri in porta Trasferta', 0)) / 2.0
-                    tp_2 = (dati_sq2.get('Tiri in porta Casa', 0) + dati_sq2.get('Tiri in porta Trasferta', 0)) / 2.0
-                    tt_1 = (dati_sq1.get('Tiri totali Casa', 0) + dati_sq1.get('Tiri totali Trasferta', 0)) / 2.0
-                    tt_2 = (dati_sq2.get('Tiri totali Casa', 0) + dati_sq2.get('Tiri totali Trasferta', 0)) / 2.0
-                    cor_1 = (dati_sq1.get('Corner Casa', 0) + dati_sq1.get('Corner Trasferta', 0)) / 2.0
-                    cor_2 = (dati_sq2.get('Corner Casa', 0) + dati_sq2.get('Corner Trasferta', 0)) / 2.0
-                    fal_1 = (dati_sq1.get('Falli Commessi Casa', 0) + dati_sq1.get('Falli Commessi Trasferta', 0)) / 2.0
-                    fal_2 = (dati_sq2.get('Falli Commessi Casa', 0) + dati_sq2.get('Falli Commessi Trasferta', 0)) / 2.0
-                    media_tp_1 = 4.0
-                    media_tp_2 = 4.0
-                    media_xga_1 = 1.25
-                    media_xga_2 = 1.25
-                    media_par_1 = 3.0
-                    media_par_2 = 3.0
-
-                dna_1 = analizza_dna_squadra(squadra_1, df_partite, xg_att_1, tt_1, xg_stag_1, xgot_1)
-                dna_2 = analizza_dna_squadra(squadra_2, df_partite, xg_att_2, tt_2, xg_stag_2, xgot_2)
-
-                l1, l2, p_1, p_x, p_2, risultati_esatti = calcola_poisson_match(
-                    xg_att_1, xg_att_2, xga_def_1, xga_def_2,
-                    tp_1, tp_2, media_tp_1, media_tp_2,
-                    dna_1, dna_2, coppe_casa, coppe_ospite,
-                    xgot_1, xgot_2, media_xga_1, media_xga_2,
-                    par_real_1, par_real_2, media_par_1, media_par_2
-                )
-                xg_totali_match = l1 + l2
-
-                mult_gs_1, label_gs_1 = calcola_game_state(p_1, p_2)
-                mult_gs_2, label_gs_2 = calcola_game_state(p_2, p_1)
 
                 p_1x = p_1 + p_x
                 p_x2 = p_x + p_2
@@ -1141,7 +1192,79 @@ else:
                 </div>
                 """, unsafe_allow_html=True)
 
-                # PANNELLO DNA TATTICO
+                def analizza_squadra_ia(lmbda, tiri_tot, dna_sq):
+                    probs = {k: (math.exp(-lmbda) * (lmbda**k)) / math.factorial(k) for k in range(7)}
+                    mg_1_2 = (probs[1] + probs[2]) * 100
+                    mg_1_3 = (probs[1] + probs[2] + probs[3]) * 100
+                    mg_2_3 = (probs[2] + probs[3]) * 100
+                    mg_2_4 = (probs[2] + probs[3] + probs[4]) * 100
+                    zero_gol = probs[0] * 100
+
+                    if lmbda < 0.65:
+                        consiglio = "Under 1.5 Squadra (0-1 Gol)"
+                        prob_scelta = zero_gol + (probs[1] * 100)
+                    elif lmbda < 1.35:
+                        consiglio = "Multigol 1-2"
+                        prob_scelta = mg_1_2
+                    elif lmbda <= 2.15:
+                        consiglio = "Multigol 1-3"
+                        prob_scelta = mg_1_3
+                    else:
+                        consiglio = "Multigol 2-4"
+                        prob_scelta = mg_2_4
+
+                    quota_fair = 100 / prob_scelta if prob_scelta > 0 else 0
+
+                    if "Iper-Cinica" in dna_sq['stato_cinismo'] or "Finalizz. Top" in dna_sq['stato_xgot'] or dna_sq['xg_per_tiro'] > 0.135:
+                        bussola = "🎯 <b>PROFILO CINICO / PRECISO:</b> Calcia con alta qualità nello specchio. <b>Meglio Multigol / 1X2</b> rispetto a Corner o Parate Avversario."
+                    elif "Sprecona" in dna_sq['stato_cinismo'] or "Tiri Parabili" in dna_sq['stato_xgot'] or dna_sq['xg_per_tiro'] < 0.095:
+                        bussola = "🔥 <b>PROFILO D'ASSEDIO / PARABILE:</b> Alto volume ma tiri leggibili o imprecisi. Scenario <b>TOP per Over Tiri, Corner e Parate Avversario</b>."
+                    else:
+                        bussola = "⚖️ <b>PRODUZIONE BILANCIATA:</b> Equilibrio tra occasioni e volume di tiro. Valido sia il <b>Multigol</b> sia le <b>Statistiche</b>."
+
+                    return consiglio, prob_scelta, quota_fair, mg_1_2, mg_1_3, mg_2_3, bussola
+
+                cons_1, prob_1, qf_1_mg, m12_1, m13_1, m23_1, buss_1 = analizza_squadra_ia(l1, tt_1, dna_1)
+                cons_2, prob_2, qf_2_mg, m12_2, m13_2, m23_2, buss_2 = analizza_squadra_ia(l2, tt_2, dna_2)
+
+                col_mg1, col_mg2 = st.columns(2)
+                with col_mg1:
+                    st.markdown(f"""
+                    <div class="glass-box" style="border-left: 5px solid #00e676;">
+                        <h4 style="margin:0; color:#00e676 !important;">🏠 {stemma_sq1}{squadra_1} (xG Calibrati: {l1:.2f})</h4>
+                        <p style="margin: 8px 0 4px 0; font-size: 0.82em; color: #9ca3af;">Multigol Squadra Consigliato:</p>
+                        <h2 style="margin:0; color:#fff !important; font-family:'JetBrains Mono', monospace;">⚽ {cons_1}</h2>
+                        <p style="margin: 4px 0 12px 0; font-size: 0.85em; color: #00e676;">Probabilità: <b>{prob_1:.1f}%</b> | Quota Fair: <b>{qf_1_mg:.2f}</b></p>
+                        <div style="background: #0d1014; border: 1px solid #1e232a; padding: 10px; border-radius: 8px; font-size: 0.8em; color: #d1d5db; margin-bottom: 12px;">
+                            {buss_1}
+                        </div>
+                        <div style="display:flex; justify-content:space-between; font-size:0.8em; color:#9ca3af; font-family:'JetBrains Mono', monospace;">
+                            <span>MG 1-2: <b style="color:#fff;">{m12_1:.1f}%</b></span>
+                            <span>MG 1-3: <b style="color:#fff;">{m13_1:.1f}%</b></span>
+                            <span>MG 2-3: <b style="color:#fff;">{m23_1:.1f}%</b></span>
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                with col_mg2:
+                    st.markdown(f"""
+                    <div class="glass-box" style="border-left: 5px solid #ff4b4b;">
+                        <h4 style="margin:0; color:#ff4b4b !important;">✈️ {stemma_sq2}{squadra_2} (xG Calibrati: {l2:.2f})</h4>
+                        <p style="margin: 8px 0 4px 0; font-size: 0.82em; color: #9ca3af;">Multigol Squadra Consigliato:</p>
+                        <h2 style="margin:0; color:#fff !important; font-family:'JetBrains Mono', monospace;">⚽ {cons_2}</h2>
+                        <p style="margin: 4px 0 12px 0; font-size: 0.85em; color: #ff4b4b;">Probabilità: <b>{prob_2:.1f}%</b> | Quota Fair: <b>{qf_2_mg:.2f}</b></p>
+                        <div style="background: #0d1014; border: 1px solid #1e232a; padding: 10px; border-radius: 8px; font-size: 0.8em; color: #d1d5db; margin-bottom: 12px;">
+                            {buss_2}
+                        </div>
+                        <div style="display:flex; justify-content:space-between; font-size:0.8em; color:#9ca3af; font-family:'JetBrains Mono', monospace;">
+                            <span>MG 1-2: <b style="color:#fff;">{m12_2:.1f}%</b></span>
+                            <span>MG 1-3: <b style="color:#fff;">{m13_2:.1f}%</b></span>
+                            <span>MG 2-3: <b style="color:#fff;">{m23_2:.1f}%</b></span>
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                # PANNELLO DNA TATTICO & CORRETTORI ATTIVI
                 st.markdown("#### 🔬 DNA Tattico & Correttori Attivi (Game State • Cinismo • Qualità Tiro / xGOT • Forma)")
                 col_dna1, col_dna2 = st.columns(2)
                 with col_dna1:
@@ -1198,88 +1321,10 @@ else:
                     </div>
                     """, unsafe_allow_html=True)
 
-                def analizza_squadra_ia(lmbda, tiri_tot, dna_sq):
-                    probs = {k: (math.exp(-lmbda) * (lmbda**k)) / math.factorial(k) for k in range(7)}
-                    mg_1_2 = (probs[1] + probs[2]) * 100
-                    mg_1_3 = (probs[1] + probs[2] + probs[3]) * 100
-                    mg_2_3 = (probs[2] + probs[3]) * 100
-                    mg_2_4 = (probs[2] + probs[3] + probs[4]) * 100
-                    zero_gol = probs[0] * 100
-
-                    if lmbda < 0.65:
-                        consiglio = "Under 1.5 Squadra (0-1 Gol)"
-                        prob_scelta = zero_gol + (probs[1] * 100)
-                    elif lmbda < 1.35:
-                        consiglio = "Multigol 1-2"
-                        prob_scelta = mg_1_2
-                    elif lmbda <= 2.15:
-                        consiglio = "Multigol 1-3"
-                        prob_scelta = mg_1_3
-                    else:
-                        consiglio = "Multigol 2-4"
-                        prob_scelta = mg_2_4
-
-                    quota_fair = 100 / prob_scelta if prob_scelta > 0 else 0
-
-                    if "Iper-Cinica" in dna_sq['stato_cinismo'] or "Finalizz. Top" in dna_sq['stato_xgot'] or dna_sq['xg_per_tiro'] > 0.135:
-                        bussola = "🎯 <b>PROFILO CINICO / PRECISO:</b> Calcia con alta qualità nello specchio. <b>Meglio Multigol / 1X2</b> rispetto a Corner o Parate Avversario."
-                    elif "Sprecona" in dna_sq['stato_cinismo'] or "Tiri Parabili" in dna_sq['stato_xgot'] or dna_sq['xg_per_tiro'] < 0.095:
-                        bussola = "🔥 <b>PROFILO D'ASSEDIO / PARABILE:</b> Alto volume ma tiri leggibili o imprecisi. Scenario <b>TOP per Over Tiri, Corner e Parate Avversario</b>."
-                    else:
-                        bussola = "⚖️ <b>PRODUZIONE BILANCIATA:</b> Equilibrio tra occasioni e volume di tiro. Valido sia il <b>Multigol</b> sia le <b>Statistiche</b>."
-
-                    return consiglio, prob_scelta, quota_fair, mg_1_2, mg_1_3, mg_2_3, bussola
-
-                cons_1, prob_1, qf_1_mg, m12_1, m13_1, m23_1, buss_1 = analizza_squadra_ia(l1, tt_1, dna_1)
-                cons_2, prob_2, qf_2_mg, m12_2, m13_2, m23_2, buss_2 = analizza_squadra_ia(l2, tt_2, dna_2)
-
-                col_mg1, col_mg2 = st.columns(2)
-                
-                with col_mg1:
-                    st.markdown(f"""
-                    <div class="glass-box" style="border-left: 5px solid #00e676;">
-                        <h4 style="margin:0; color:#00e676 !important;">🏠 {stemma_sq1}{squadra_1} (xG Calibrati: {l1:.2f})</h4>
-                        <p style="margin: 8px 0 4px 0; font-size: 0.82em; color: #9ca3af;">Multigol Squadra Consigliato:</p>
-                        <h2 style="margin:0; color:#fff !important; font-family:'JetBrains Mono', monospace;">⚽ {cons_1}</h2>
-                        <p style="margin: 4px 0 12px 0; font-size: 0.85em; color: #00e676;">Probabilità: <b>{prob_1:.1f}%</b> | Quota Fair: <b>{qf_1_mg:.2f}</b></p>
-                        <div style="background: #0d1014; border: 1px solid #1e232a; padding: 10px; border-radius: 8px; font-size: 0.8em; color: #d1d5db; margin-bottom: 12px;">
-                            {buss_1}
-                        </div>
-                        <div style="display:flex; justify-content:space-between; font-size:0.8em; color:#9ca3af; font-family:'JetBrains Mono', monospace;">
-                            <span>MG 1-2: <b style="color:#fff;">{m12_1:.1f}%</b></span>
-                            <span>MG 1-3: <b style="color:#fff;">{m13_1:.1f}%</b></span>
-                            <span>MG 2-3: <b style="color:#fff;">{m23_1:.1f}%</b></span>
-                        </div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                with col_mg2:
-                    st.markdown(f"""
-                    <div class="glass-box" style="border-left: 5px solid #ff4b4b;">
-                        <h4 style="margin:0; color:#ff4b4b !important;">✈️ {stemma_sq2}{squadra_2} (xG Calibrati: {l2:.2f})</h4>
-                        <p style="margin: 8px 0 4px 0; font-size: 0.82em; color: #9ca3af;">Multigol Squadra Consigliato:</p>
-                        <h2 style="margin:0; color:#fff !important; font-family:'JetBrains Mono', monospace;">⚽ {cons_2}</h2>
-                        <p style="margin: 4px 0 12px 0; font-size: 0.85em; color: #ff4b4b;">Probabilità: <b>{prob_2:.1f}%</b> | Quota Fair: <b>{qf_2_mg:.2f}</b></p>
-                        <div style="background: #0d1014; border: 1px solid #1e232a; padding: 10px; border-radius: 8px; font-size: 0.8em; color: #d1d5db; margin-bottom: 12px;">
-                            {buss_2}
-                        </div>
-                        <div style="display:flex; justify-content:space-between; font-size:0.8em; color:#9ca3af; font-family:'JetBrains Mono', monospace;">
-                            <span>MG 1-2: <b style="color:#fff;">{m12_2:.1f}%</b></span>
-                            <span>MG 1-3: <b style="color:#fff;">{m13_2:.1f}%</b></span>
-                            <span>MG 2-3: <b style="color:#fff;">{m23_2:.1f}%</b></span>
-                        </div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                st.markdown("#### 🌡️ Proiezione Reti Totali del Match")
-                if xg_totali_match < 2.2:
-                    st.info(f"🧊 **TREND UNDER ({xg_totali_match:.2f} xG Totali):** Partita potenzialmente bloccata. Favorito il **Multigol 1-3 Totale** o **Under 2.5**.")
-                elif xg_totali_match > 2.8:
-                    st.error(f"🔥 **TREND OVER ({xg_totali_match:.2f} xG Totali):** Le difese concedono e gli attacchi producono. Favorito **Over 2.5** o **Multigol 2-5 Totale**.")
-                else:
-                    st.warning(f"⚖️ **RITMO MEDIO ({xg_totali_match:.2f} xG Totali):** Match equilibrato, ottimo per **Multigol 2-4 Totale**.")
-
-                # CALCOLO CENTRALIZZATO PROIEZIONI INCROCIATE + CORRETTORI TATTICI
+            # =========================================================================
+            # 📈 SCHEDA STATISTICHE (Linee Previste + Focus Portieri + Testa a Testa)
+            # =========================================================================
+            with tab_statistiche:
                 m_coppe_1 = 0.90 if coppe_casa else 1.00
                 m_coppe_2 = 0.90 if coppe_ospite else 1.00
 
@@ -1308,8 +1353,8 @@ else:
                 proj_cor_2 = ((cor_2 + sub_cor_1) / 2.0 if sub_cor_1 > 0 else cor_2) * mult_cor_2
 
                 # 📏 LINEE STATISTICHE PREVISTE
-                st.markdown("<h4 style='margin-top: 30px;'>📏 Linee Statistiche Previste (Calibrate con Game State, Cinismo, Qualità Tiro & Coppe)</h4>", unsafe_allow_html=True)
-                st.markdown("<p style='color:#9ca3af; font-size:0.85em;'>Incrocia i dati prodotti dalla squadra con quelli concessi dall'avversario applicando tutti i correttori tattici e il cuscinetto sul Target Reale di Cassa.</p>", unsafe_allow_html=True)
+                st.markdown("### 📏 Linee Statistiche Previste (Calibrate con Game State, Cinismo, Qualità Tiro & Coppe)")
+                st.markdown(f"<p style='color:#9ca3af; font-size:0.88em;'>Incrocia i dati prodotti dalla squadra con quelli concessi dall'avversario applicando tutti i correttori tattici e il cuscinetto sul Target Reale di Cassa (Modalità: <b>{mod_testo}</b>).</p>", unsafe_allow_html=True)
 
                 def genera_riga_linea_html(icona, etichetta, media_fatti, subiti_avv, stato_dif, proj_reale, cuscinetto, mult_appl):
                     linea_txt, target_int, marg, col_badge = calcola_linea_statistica(proj_reale, cuscinetto, stato_dif)
@@ -1439,6 +1484,7 @@ else:
                 with col_gk2:
                     st.markdown(genera_card_portiere(squadra_2, stemma_sq2, parate_attese_2, par_real_2, tiri_subiti_2, "Trasferta", fonte_gk_2), unsafe_allow_html=True)
 
+                # 🥊 VERDETTO IA: TESTA A TESTA (1X2) TIRI, CORNER & FALLI
                 st.markdown("<h4 style='margin-top: 30px;'>🥊 Verdetto IA: Testa a Testa (1X2) Tiri, Corner & Falli</h4>", unsafe_allow_html=True)
                 st.markdown("<p style='color:#9ca3af; font-size:0.85em;'>Simulazione dei 4 duelli statistici diretti calibrata con Game State, Qualità Tiro, Cinismo e Affaticamento Coppe.</p>", unsafe_allow_html=True)
 
@@ -2216,13 +2262,16 @@ else:
 
             else:
                 stemma_singolo = ottieni_stemma_html(squadra_scelta, campionato_scelto, size=55)
-                forma_str = calcola_forma(squadra_scelta, df_partite)
+                forma_html = calcola_forma_html(squadra_scelta, df_partite)
                 st.markdown(f"""
-                <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px;">
+                <div style="display:flex; align-items:flex-start; gap:14px; margin-bottom:10px; flex-wrap:wrap;">
                     {stemma_singolo if stemma_singolo else '<span style="font-size:2.5em;">⚽</span>'}
                     <div>
                         <h2 style="margin:0; color:#fff !important;">Profilo Statistico: {squadra_scelta}</h2>
-                        <p style="margin:4px 0 0 0; color:#d1d5db;"><b>Trend Recente (Ultime 5):</b> {forma_str}</p>
+                        <div style="margin-top:8px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
+                            <span style="color:#9ca3af; font-size:0.88em; margin-right:6px;"><b>Ultime 5:</b></span>
+                            {forma_html}
+                        </div>
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
