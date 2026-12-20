@@ -15,7 +15,7 @@ from io import BytesIO
 # =========================================================
 # 🏷️ VERSIONE WEBAPP (Incrementa ad ogni modifica: 1.2 -> 1.3 ... -> 1.9 -> 2.0)
 # =========================================================
-VERSIONE_APP = "1.3"
+VERSIONE_APP = "1.4"
 
 # =========================================================
 # 🔗 CONFIGURAZIONE CLOUD: LINK GOOGLE FOGLI GIÀ INSERITO
@@ -896,6 +896,14 @@ ALIAS_SQUADRE_ESTERNE = {
     "sevilla": "siviglia",
     "barcelona": "barcellona",
     "mallorca": "maiorca",
+    "ath bilbao": "athletic bilbao",
+    "ath madrid": "atletico madrid",
+    "espanol": "espanyol",
+    "rcd espanyol": "espanyol",
+    "nott m forest": "nottingham",
+    "real sociedad": "real sociedad",
+    "sociedad": "real sociedad",
+    "vallecano": "rayo vallecano",
 }
 
 def _normalizza_testo_squadra(nome):
@@ -1010,6 +1018,194 @@ def scarica_giornata_calendario(campionato, giornata, stagione):
             return [], "", f"Errore di rete nel recupero della giornata: {str(e)}"
 
     return [], "", f"Calendario non ancora disponibile per {lega_pura} ({stagione}, Giornata {giornata})."
+
+# =========================================================================
+# ⚔️ MOTORE TESTA A TESTA STORICO (IBRIDO: GOOGLE FOGLI + ULTIME 3 STAGIONI)
+# =========================================================================
+def _parse_data_match(val):
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return None
+    if isinstance(val, datetime.datetime):
+        return val.date()
+    if isinstance(val, datetime.date):
+        return val
+    txt = str(val).strip()
+    if not txt or txt == "0" or txt.lower() == "nat":
+        return None
+    try:
+        if re.match(r"^\d{4}-\d{2}-\d{2}", txt):
+            dt = pd.to_datetime(txt[:10], format="%Y-%m-%d", errors="coerce")
+        else:
+            dt = pd.to_datetime(txt, dayfirst=True, errors="coerce")
+        return None if pd.isna(dt) else dt.date()
+    except Exception:
+        return None
+
+def _to_float_opt(val):
+    try:
+        if val is None:
+            return None
+        f = float(val)
+        return None if math.isnan(f) else f
+    except Exception:
+        return None
+
+@st.cache_data(ttl=1800)
+def scarica_storico_stagione_csv(lega_pura, codice_stagione):
+    """Scarica i dati match-by-match storici da football-data.co.uk per la singola stagione."""
+    mappa_codici_lega = {
+        "Serie A": "I1",
+        "Premier League": "E0",
+        "La Liga": "SP1",
+    }
+    cod_lega = mappa_codici_lega.get(lega_pura)
+    if not cod_lega:
+        return pd.DataFrame()
+    url = f"https://www.football-data.co.uk/mmz4281/{codice_stagione}/{cod_lega}.csv"
+    try:
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+        if resp.status_code != 200 or not resp.content:
+            return pd.DataFrame()
+        df = pd.read_csv(BytesIO(resp.content), on_bad_lines="skip")
+        if df is None or df.empty or "HomeTeam" not in df.columns or "AwayTeam" not in df.columns:
+            return pd.DataFrame()
+        return df.dropna(subset=["HomeTeam", "AwayTeam"]).copy()
+    except Exception:
+        return pd.DataFrame()
+
+def costruisci_storico_h2h_casa_trasferta(squadra_casa, squadra_ospite, campionato, stagione_corrente, df_partite_sheet, lista_squadre_lega):
+    """
+    Combina Google Fogli ('Partite') e gli archivi storici delle ultime 3 stagioni
+    filtrando SOLO le sfide con squadra_casa in Casa e squadra_ospite in Trasferta.
+    """
+    lega_pura = pulisci_nome_lega(campionato)
+    if stagione_corrente == "2026-2027":
+        stagioni_target = [("2627", "2026-2027"), ("2526", "2025-2026"), ("2425", "2024-2025")]
+    else:
+        stagioni_target = [("2526", "2025-2026"), ("2425", "2024-2025"), ("2324", "2023-2024")]
+
+    candidati_matching = list(set(lista_squadre_lega or []) | {squadra_casa, squadra_ospite})
+    matches = []
+
+    # 1. Dati dalle ultime 3 stagioni su football-data.co.uk (completi di Tiri, Corner, Falli, Cartellini)
+    for cod_st, label_st in stagioni_target:
+        df_csv = scarica_storico_stagione_csv(lega_pura, cod_st)
+        if df_csv.empty:
+            continue
+        for _, r in df_csv.iterrows():
+            ht_raw = str(r.get("HomeTeam", "")).strip()
+            at_raw = str(r.get("AwayTeam", "")).strip()
+            ht_match = abbina_squadra_foglio(ht_raw, candidati_matching)
+            at_match = abbina_squadra_foglio(at_raw, candidati_matching)
+            if ht_match != squadra_casa or at_match != squadra_ospite:
+                continue
+
+            gc = _to_float_opt(r.get("FTHG"))
+            gt = _to_float_opt(r.get("FTAG"))
+            if gc is None or gt is None:
+                continue
+
+            hy = _to_float_opt(r.get("HY"))
+            ay = _to_float_opt(r.get("AY"))
+            hr = _to_float_opt(r.get("HR"))
+            ar = _to_float_opt(r.get("AR"))
+            cart_c = (hy or 0.0) + (hr or 0.0) if (hy is not None or hr is not None) else None
+            cart_t = (ay or 0.0) + (ar or 0.0) if (ay is not None or ar is not None) else None
+
+            matches.append({
+                "data": _parse_data_match(r.get("Date")),
+                "stagione": label_st,
+                "fonte": "Storico CSV",
+                "gol_c": gc, "gol_t": gt,
+                "tt_c": _to_float_opt(r.get("HS")), "tt_t": _to_float_opt(r.get("AS")),
+                "tp_c": _to_float_opt(r.get("HST")), "tp_t": _to_float_opt(r.get("AST")),
+                "cor_c": _to_float_opt(r.get("HC")), "cor_t": _to_float_opt(r.get("AC")),
+                "fal_c": _to_float_opt(r.get("HF")), "fal_t": _to_float_opt(r.get("AF")),
+                "gialli_c": hy, "gialli_t": ay,
+                "rossi_c": hr, "rossi_t": ar,
+                "cart_c": cart_c, "cart_t": cart_t,
+            })
+
+    # 2. Integrazione ibrida dal foglio Google 'Partite' (stagione corrente) con deduplica per data
+    if df_partite_sheet is not None and not df_partite_sheet.empty and "Squadra Casa" in df_partite_sheet.columns and "Squadra Trasferta" in df_partite_sheet.columns:
+        df_p_h2h = df_partite_sheet[
+            (df_partite_sheet["Squadra Casa"].astype(str).str.strip() == squadra_casa)
+            & (df_partite_sheet["Squadra Trasferta"].astype(str).str.strip() == squadra_ospite)
+        ]
+        for _, r in df_p_h2h.iterrows():
+            gc = _to_float_opt(r.get("Gol Casa"))
+            gt = _to_float_opt(r.get("Gol Trasferta"))
+            if gc is None or gt is None:
+                continue
+            dt_sheet = _parse_data_match(r.get("Data"))
+
+            duplicato = False
+            for m_ex in matches:
+                if dt_sheet and m_ex["data"] and abs((dt_sheet - m_ex["data"]).days) <= 2:
+                    duplicato = True
+                    m_ex["fonte"] = "Google Fogli + CSV"
+                    break
+            if not duplicato:
+                matches.append({
+                    "data": dt_sheet,
+                    "stagione": stagione_corrente,
+                    "fonte": "Google Fogli",
+                    "gol_c": gc, "gol_t": gt,
+                    "tt_c": _to_float_opt(r.get("Tiri totali Casa")),
+                    "tt_t": _to_float_opt(r.get("Tiri totali Trasferta")),
+                    "tp_c": _to_float_opt(r.get("Tiri in porta Casa")),
+                    "tp_t": _to_float_opt(r.get("Tiri in porta Trasferta")),
+                    "cor_c": _to_float_opt(r.get("Corner Casa")),
+                    "cor_t": _to_float_opt(r.get("Corner Trasferta")),
+                    "fal_c": _to_float_opt(r.get("Falli Commessi Casa")),
+                    "fal_t": _to_float_opt(r.get("Falli Commessi Trasferta")),
+                    "gialli_c": _to_float_opt(r.get("Gialli Casa")),
+                    "gialli_t": _to_float_opt(r.get("Gialli Trasferta")),
+                    "rossi_c": _to_float_opt(r.get("Rossi Casa")),
+                    "rossi_t": _to_float_opt(r.get("Rossi Trasferta")),
+                    "cart_c": _to_float_opt(r.get("Cartellini Casa")),
+                    "cart_t": _to_float_opt(r.get("Cartellini Trasferta")),
+                })
+
+    matches.sort(key=lambda x: x["data"] or datetime.date(1900, 1, 1), reverse=True)
+
+    def _media_campo(chiave):
+        vals = [m[chiave] for m in matches if m.get(chiave) is not None]
+        return (sum(vals) / len(vals), len(vals)) if vals else (None, 0)
+
+    n_tot = len(matches)
+    v_casa = sum(1 for m in matches if m["gol_c"] > m["gol_t"])
+    pareggi = sum(1 for m in matches if m["gol_c"] == m["gol_t"])
+    v_osp = sum(1 for m in matches if m["gol_t"] > m["gol_c"])
+    over_25 = sum(1 for m in matches if (m["gol_c"] + m["gol_t"]) > 2.5)
+    goal_gg = sum(1 for m in matches if m["gol_c"] > 0 and m["gol_t"] > 0)
+
+    medie = {
+        "n_match": n_tot,
+        "v_casa": v_casa,
+        "pareggi": pareggi,
+        "v_osp": v_osp,
+        "perc_over25": (over_25 / n_tot * 100.0) if n_tot > 0 else 0.0,
+        "perc_gg": (goal_gg / n_tot * 100.0) if n_tot > 0 else 0.0,
+        "stagioni_labels": [s[1] for s in stagioni_target],
+        "gol_c": _media_campo("gol_c"),
+        "gol_t": _media_campo("gol_t"),
+        "tt_c": _media_campo("tt_c"),
+        "tt_t": _media_campo("tt_t"),
+        "tp_c": _media_campo("tp_c"),
+        "tp_t": _media_campo("tp_t"),
+        "cor_c": _media_campo("cor_c"),
+        "cor_t": _media_campo("cor_t"),
+        "fal_c": _media_campo("fal_c"),
+        "fal_t": _media_campo("fal_t"),
+        "cart_c": _media_campo("cart_c"),
+        "cart_t": _media_campo("cart_t"),
+        "gialli_c": _media_campo("gialli_c"),
+        "gialli_t": _media_campo("gialli_t"),
+        "rossi_c": _media_campo("rossi_c"),
+        "rossi_t": _media_campo("rossi_t"),
+    }
+    return matches, medie
 
 # ==========================================
 # 3. GESTIONE INTERFACCIA E SIDEBAR
@@ -1359,11 +1555,11 @@ else:
                 mult_gs_1, label_gs_1 = calcola_game_state(p_1, p_2)
                 mult_gs_2, label_gs_2 = calcola_game_state(p_2, p_1)
 
-                tab_radar, tab_multigol, tab_statistiche, tab_scanner = st.tabs([
+                tab_radar, tab_multigol, tab_statistiche, tab_h2h = st.tabs([
                     "🕸️ Radar e Tiro alla Fune",
                     "⚽ Multigol",
                     "📈 Statistiche",
-                    "📊 Scanner Mercati"
+                    "⚔️ Testa a Testa"
                 ])
 
                 with tab_radar:
@@ -2005,34 +2201,191 @@ else:
                         </div>
                         """, unsafe_allow_html=True)
 
-                with tab_scanner:
-                    st.markdown("### 📊 Scanner Mercati & Value Bet (Target Singole 1.70 - 2.10)")
-                    st.markdown("<p style='color:#9ca3af;'>Analisi delle linee principali con soglie ricalibrate per le singole pure.</p>", unsafe_allow_html=True)
+                with tab_h2h:
+                    st.markdown(f"### ⚔️ Storico Testa a Testa: {stemma_sq1}{squadra_1} (Casa) vs {stemma_sq2}{squadra_2} (Trasferta)")
 
-                    tipo_filtro = st.radio("Filtro Storico Partite:", ["🌍 Globale (Tutte le partite della squadra)", "🏠/✈️ Specifico (Solo partite giocate in Casa / Trasferta)"], horizontal=True)
-                    modalita_scanner = "specifico" if "Specifico" in tipo_filtro else "globale"
+                    if squadra_1 == squadra_2:
+                        st.info("ℹ️ Seleziona due squadre diverse per visualizzare lo storico degli scontri diretti.")
+                    else:
+                        h2h_matches, h2h_medie = costruisci_storico_h2h_casa_trasferta(
+                            squadra_1, squadra_2, campionato_scelto, stagione_scelta, df_partite, lista_squadre_pure
+                        )
+                        stagioni_txt = " • ".join(h2h_medie["stagioni_labels"])
+                        st.markdown(
+                            f"<p style='color:#9ca3af; font-size:0.9em;'>Media degli scontri diretti giocati esclusivamente con <b>{squadra_1} in Casa</b> e <b>{squadra_2} in Trasferta</b> nelle ultime 3 stagioni (<b>{stagioni_txt}</b> — Fonte ibrida Google Fogli + Archivio Storico).</p>",
+                            unsafe_allow_html=True
+                        )
 
-                    st.divider()
-
-                    tot_1, over_1, goal_1 = calcola_mercati_betting(squadra_1, df_partite, modalita=modalita_scanner, ruolo="casa")
-                    tot_2, over_2, goal_2 = calcola_mercati_betting(squadra_2, df_partite, modalita=modalita_scanner, ruolo="trasferta")
-
-                    col_sc1, col_sc2 = st.columns(2)
-                    with col_sc1:
-                        titolo_sq1 = f"{squadra_1} (In Casa)" if modalita_scanner == "specifico" else squadra_1
-                        st.markdown(f"<h3 style='text-align: center; color: #00e676 !important;'>{stemma_sq1}{titolo_sq1}</h3>", unsafe_allow_html=True)
-                        if tot_1 > 0:
-                            st.markdown(genera_html_scanner(over_1, goal_1, tot_1, "#00e676"), unsafe_allow_html=True)
+                        if h2h_medie["n_match"] == 0:
+                            st.warning(f"📭 Nessun precedente trovato tra **{squadra_1} (Casa)** e **{squadra_2} (Trasferta)** nelle stagioni {stagioni_txt} in {campionato_scelto}.")
                         else:
-                            st.info(f"Nessun dato storico per {titolo_sq1}.")
+                            n_h2h = h2h_medie["n_match"]
+                            gc_m, _ = h2h_medie["gol_c"]
+                            gt_m, _ = h2h_medie["gol_t"]
+                            tot_gol_m = (gc_m or 0.0) + (gt_m or 0.0)
 
-                    with col_sc2:
-                        titolo_sq2 = f"{squadra_2} (In Trasferta)" if modalita_scanner == "specifico" else squadra_2
-                        st.markdown(f"<h3 style='text-align: center; color: #ff4b4b !important;'>{stemma_sq2}{titolo_sq2}</h3>", unsafe_allow_html=True)
-                        if tot_2 > 0:
-                            st.markdown(genera_html_scanner(over_2, goal_2, tot_2, "#ff4b4b"), unsafe_allow_html=True)
-                        else:
-                            st.info(f"Nessun dato storico per {titolo_sq2}.")
+                            cart_c_m, n_cart = h2h_medie["cart_c"]
+                            cart_t_m, _ = h2h_medie["cart_t"]
+                            gialli_c_m, _ = h2h_medie["gialli_c"]
+                            gialli_t_m, _ = h2h_medie["gialli_t"]
+                            rossi_c_m, _ = h2h_medie["rossi_c"]
+                            rossi_t_m, _ = h2h_medie["rossi_t"]
+
+                            if cart_c_m is not None and cart_t_m is not None:
+                                tot_cart_m = cart_c_m + cart_t_m
+                                tot_g_m = (gialli_c_m or 0.0) + (gialli_t_m or 0.0)
+                                tot_r_m = (rossi_c_m or 0.0) + (rossi_t_m or 0.0)
+                                txt_cart_tot = f"{tot_cart_m:.2f}"
+                                txt_cart_det = f"🟨 {tot_g_m:.2f} &nbsp;•&nbsp; 🟥 {tot_r_m:.2f}"
+                            else:
+                                txt_cart_tot = "N/D"
+                                txt_cart_det = "Dati cartellini non presenti"
+
+                            st.markdown(f"""
+                            <div class="glass-box" style="padding: 16px 20px; border-top: 3px solid #00e676;">
+                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px;">
+                                    <div style="background:#0d1014; border:1px solid #1e232a; padding:10px 14px; border-radius:10px;">
+                                        <span style="font-size:0.75em; color:#9ca3af; text-transform:uppercase;">Precedenti (Casa vs Trasf.)</span><br>
+                                        <b style="font-size:1.35em; color:#fff; font-family:'JetBrains Mono', monospace;">{n_h2h} Partite</b><br>
+                                        <span style="font-size:0.78em; color:#d1d5db;">1: <b style="color:#00e676;">{h2h_medie['v_casa']}</b> • X: <b>{h2h_medie['pareggi']}</b> • 2: <b style="color:#ff4b4b;">{h2h_medie['v_osp']}</b></span>
+                                    </div>
+                                    <div style="background:#0d1014; border:1px solid #1e232a; padding:10px 14px; border-radius:10px;">
+                                        <span style="font-size:0.75em; color:#9ca3af; text-transform:uppercase;">⚽ Media Gol Match</span><br>
+                                        <b style="font-size:1.35em; color:#00e676; font-family:'JetBrains Mono', monospace;">{tot_gol_m:.2f}</b><br>
+                                        <span style="font-size:0.78em; color:#d1d5db;">Casa: <b>{gc_m:.2f}</b> • Ospite: <b>{gt_m:.2f}</b></span>
+                                    </div>
+                                    <div style="background:#0d1014; border:1px solid #1e232a; padding:10px 14px; border-radius:10px;">
+                                        <span style="font-size:0.75em; color:#9ca3af; text-transform:uppercase;">🔥 Trend Over 2.5 / GG</span><br>
+                                        <b style="font-size:1.25em; color:#38bdf8; font-family:'JetBrains Mono', monospace;">{h2h_medie['perc_over25']:.0f}% / {h2h_medie['perc_gg']:.0f}%</b><br>
+                                        <span style="font-size:0.78em; color:#d1d5db;">Over 2.5: <b>{h2h_medie['perc_over25']:.0f}%</b> • Goal: <b>{h2h_medie['perc_gg']:.0f}%</b></span>
+                                    </div>
+                                    <div style="background:#0d1014; border:1px solid #1e232a; padding:10px 14px; border-radius:10px; border-left:3px solid #ffb703;">
+                                        <span style="font-size:0.75em; color:#9ca3af; text-transform:uppercase;">🟨 Media Cartellini Match</span><br>
+                                        <b style="font-size:1.35em; color:#ffb703; font-family:'JetBrains Mono', monospace;">{txt_cart_tot}</b><br>
+                                        <span style="font-size:0.78em; color:#d1d5db;">{txt_cart_det}</span>
+                                    </div>
+                                </div>
+                            </div>
+                            """, unsafe_allow_html=True)
+
+                            metriche_h2h = [
+                                ("Media Gol", "⚽ Media Gol", "gol_c", "gol_t"),
+                                ("Tiri Totali", "👟 Tiri Totali", "tt_c", "tt_t"),
+                                ("Tiri in Porta", "🥅 Tiri in Porta", "tp_c", "tp_t"),
+                                ("Corner", "🚩 Corner", "cor_c", "cor_t"),
+                                ("Falli Commessi", "🛑 Falli Commessi", "fal_c", "fal_t"),
+                                ("Cartellini", "🟨 Cartellini (Gialli + Rossi)", "cart_c", "cart_t"),
+                            ]
+
+                            cat_h2h, v1_h2h_raw, v2_h2h_raw = [], [], []
+                            righe_fune_h2h = []
+                            for label_rad, label_fune, kc, kt in metriche_h2h:
+                                m_c, n_c = h2h_medie[kc]
+                                m_t, n_t = h2h_medie[kt]
+                                if m_c is not None and m_t is not None and n_c > 0 and n_t > 0:
+                                    cat_h2h.append(label_rad)
+                                    v1_h2h_raw.append(float(m_c))
+                                    v2_h2h_raw.append(float(m_t))
+                                    righe_fune_h2h.append((label_fune, float(m_c), float(m_t), n_c))
+
+                            if len(cat_h2h) >= 3:
+                                v1_h2h_norm, v2_h2h_norm = [], []
+                                for i in range(len(cat_h2h)):
+                                    max_v = max(v1_h2h_raw[i], v2_h2h_raw[i])
+                                    if max_v <= 0:
+                                        v1_h2h_norm.append(0.0)
+                                        v2_h2h_norm.append(0.0)
+                                    else:
+                                        v1_h2h_norm.append((v1_h2h_raw[i] / max_v) * 100.0)
+                                        v2_h2h_norm.append((v2_h2h_raw[i] / max_v) * 100.0)
+
+                                cat_loop = cat_h2h + [cat_h2h[0]]
+                                v1_loop = v1_h2h_norm + [v1_h2h_norm[0]]
+                                v2_loop = v2_h2h_norm + [v2_h2h_norm[0]]
+                                v1_txt_loop = v1_h2h_raw + [v1_h2h_raw[0]]
+                                v2_txt_loop = v2_h2h_raw + [v2_h2h_raw[0]]
+
+                                fig_h2h = go.Figure()
+                                fig_h2h.add_trace(go.Scatterpolar(
+                                    r=v1_loop, theta=cat_loop, fill='toself',
+                                    name=f"{squadra_1} (Casa)", line_color='#00e676', line_width=3,
+                                    customdata=v1_txt_loop,
+                                    hovertemplate="%{theta}<br>" + squadra_1 + " (Casa): <b>%{customdata:.2f}</b><extra></extra>"
+                                ))
+                                fig_h2h.add_trace(go.Scatterpolar(
+                                    r=v2_loop, theta=cat_loop, fill='toself',
+                                    name=f"{squadra_2} (Trasferta)", line_color='#ff4b4b', line_width=3,
+                                    customdata=v2_txt_loop,
+                                    hovertemplate="%{theta}<br>" + squadra_2 + " (Trasferta): <b>%{customdata:.2f}</b><extra></extra>"
+                                ))
+                                fig_h2h.update_layout(
+                                    template="plotly_dark",
+                                    polar=dict(
+                                        bgcolor='rgba(19, 25, 32, 0.7)',
+                                        radialaxis=dict(visible=False, range=[0, 100]),
+                                        angularaxis=dict(gridcolor='#222b36', linecolor='#26313f')
+                                    ),
+                                    showlegend=True,
+                                    paper_bgcolor='rgba(0,0,0,0)',
+                                    plot_bgcolor='rgba(0,0,0,0)',
+                                    height=380,
+                                    margin=dict(t=25, b=20),
+                                    font=dict(family='Outfit', size=13, color='#e5e7eb')
+                                )
+                                st.plotly_chart(fig_h2h, use_container_width=True)
+
+                            st.markdown("### 🪢 Tiro alla Fune Testa a Testa (Media Ultime 3 Stagioni)")
+                            html_fune_h2h = '<div class="glass-box" style="padding: 18px 22px; color: #e5e7eb;">'
+                            for nome_stat, v1, v2, n_camp in righe_fune_h2h:
+                                tot = v1 + v2
+                                p1 = 50 if tot == 0 else (v1 / tot) * 100
+                                p2 = 50 if tot == 0 else (v2 / tot) * 100
+                                html_fune_h2h += (
+                                    f'<div style="margin-bottom: 12px;">'
+                                    f'<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-weight: 600; font-size: 0.92em; color: #e5e7eb;">'
+                                    f'<span style="color: #00e676; width: 28%; text-align: left; font-family: JetBrains Mono, monospace; font-size: 1.05em;">{v1:.2f}</span>'
+                                    f'<span style="width: 44%; text-align: center; font-size: 0.88em; text-transform: uppercase; letter-spacing: 0.8px; color: #d1d5db;">{nome_stat} <span style="color:#6b7280; font-size:0.8em;">({n_camp}G)</span></span>'
+                                    f'<span style="color: #ff4b4b; width: 28%; text-align: right; font-family: JetBrains Mono, monospace; font-size: 1.05em;">{v2:.2f}</span>'
+                                    f'</div>'
+                                    f'<div style="display: flex; width: 100%; height: 8px; border-radius: 5px; overflow: hidden; background: #0d1014; border: 1px solid #222b36;">'
+                                    f'<div style="width: {p1}%; background-color: #00e676; box-shadow: 0 0 8px rgba(0,230,118,0.45);"></div>'
+                                    f'<div style="width: {p2}%; background-color: #ff4b4b; box-shadow: 0 0 8px rgba(255,75,75,0.45);"></div>'
+                                    f'</div>'
+                                    f'</div>'
+                                )
+                            html_fune_h2h += '</div>'
+                            st.markdown(html_fune_h2h, unsafe_allow_html=True)
+
+                            st.markdown("#### 📋 Partite Storiche Incluse nella Media")
+                            html_lista_h2h = ""
+                            for m in h2h_matches:
+                                dt_str = m["data"].strftime("%d/%m/%Y") if m["data"] else "Data N/D"
+                                gc_i, gt_i = int(round(m["gol_c"])), int(round(m["gol_t"]))
+                                col_m = "#00e676" if gc_i > gt_i else ("#ff4b4b" if gt_i > gc_i else "#ffb703")
+
+                                chips = []
+                                if m["tt_c"] is not None and m["tt_t"] is not None:
+                                    chips.append(f"👟 Tiri: <b>{int(m['tt_c'])}-{int(m['tt_t'])}</b>")
+                                if m["tp_c"] is not None and m["tp_t"] is not None:
+                                    chips.append(f"🥅 Porta: <b>{int(m['tp_c'])}-{int(m['tp_t'])}</b>")
+                                if m["cor_c"] is not None and m["cor_t"] is not None:
+                                    chips.append(f"🚩 Corner: <b>{int(m['cor_c'])}-{int(m['cor_t'])}</b>")
+                                if m["fal_c"] is not None and m["fal_t"] is not None:
+                                    chips.append(f"🛑 Falli: <b>{int(m['fal_c'])}-{int(m['fal_t'])}</b>")
+                                if m["cart_c"] is not None and m["cart_t"] is not None:
+                                    chips.append(f"🟨 Cartellini: <b style='color:#ffb703;'>{int(m['cart_c'])}-{int(m['cart_t'])}</b>")
+                                chips_html = " &nbsp;|&nbsp; ".join(chips) if chips else "<span style='color:#8b949e;'>Solo risultato disponibile</span>"
+
+                                html_lista_h2h += (
+                                    f"<div style='background:#131920; border:1px solid #222b36; border-left:4px solid {col_m}; border-radius:10px; padding:10px 14px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;'>"
+                                    f"<div>"
+                                    f"<span style='font-size:0.74em; color:#8b949e;'>{dt_str} • Stagione {m['stagione']} • {m['fonte']}</span>"
+                                    f"<div style='font-weight:700; color:#fff; font-size:0.98em; margin-top:2px;'>{stemma_sq1}{squadra_1} <span style='color:{col_m}; font-family:JetBrains Mono, monospace; margin:0 6px;'>{gc_i} - {gt_i}</span> {stemma_sq2}{squadra_2}</div>"
+                                    f"</div>"
+                                    f"<div style='font-size:0.78em; color:#d1d5db; font-family:JetBrains Mono, monospace;'>{chips_html}</div>"
+                                    f"</div>"
+                                )
+                            st.markdown(html_lista_h2h, unsafe_allow_html=True)
 
             else:
                 if squadra_scelta == "Tutte le squadre":
