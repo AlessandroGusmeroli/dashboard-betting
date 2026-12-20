@@ -2202,7 +2202,7 @@ else:
                         """, unsafe_allow_html=True)
 
                 with tab_h2h:
-                    st.markdown(f"### ⚔️ Storico Testa a Testa: {stemma_sq1}{squadra_1} (Casa) vs {stemma_sq2}{squadra_2} (Trasferta)")
+                    st.markdown(f"<h3>⚔️ Storico Testa a Testa: {stemma_sq1}{squadra_1} (Casa) vs {stemma_sq2}{squadra_2} (Trasferta)</h3>", unsafe_allow_html=True)
 
                     if squadra_1 == squadra_2:
                         st.info("ℹ️ Seleziona due squadre diverse per visualizzare lo storico degli scontri diretti.")
